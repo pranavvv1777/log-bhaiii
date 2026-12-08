@@ -1,0 +1,144 @@
+/**
+ * Tests for native HTTP integration
+ */
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert');
+const http = require('node:http');
+const { wrapHandler, createLoggedServer } = require('../src/native-http');
+const { statistics } = require('../src/statistics');
+
+describe('Native HTTP Integration', () => {
+  let server;
+  let port;
+  let capturedLogs = [];
+  let originalLog;
+
+  beforeEach(() => {
+    capturedLogs = [];
+    statistics.reset();
+    originalLog = console.log;
+    console.log = (msg) => capturedLogs.push(msg);
+  });
+
+  afterEach(() => {
+    console.log = originalLog;
+    if (server) {
+      server.close();
+      server = null;
+    }
+  });
+
+  function makeRequest(path, options = {}) {
+    return new Promise((resolve) => {
+      const reqOptions = {
+        hostname: 'localhost',
+        port,
+        path,
+        method: options.method || 'GET',
+        headers: options.headers || {},
+      };
+      const req = http.request(reqOptions, (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => resolve({ statusCode: res.statusCode, body: data }));
+      });
+      if (options.body) req.write(options.body);
+      req.end();
+    });
+  }
+
+  describe('wrapHandler', () => {
+    beforeEach(async () => {
+      const handler = wrapHandler((req, res) => {
+        if (req.url === '/ok') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        } else if (req.url === '/created') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ created: true }));
+        } else if (req.url === '/notfound') {
+          res.writeHead(404);
+          res.end('Not found');
+        } else if (req.url === '/error') {
+          res.writeHead(500);
+          res.end('Server error');
+        } else {
+          res.writeHead(404);
+          res.end('Not found');
+        }
+      }, { color: false, funny: true, timestamp: false });
+
+      server = http.createServer(handler);
+      await new Promise((resolve) => {
+        server.listen(0, () => {
+          port = server.address().port;
+          resolve();
+        });
+      });
+    });
+
+    it('should log 200 responses', async () => {
+      await makeRequest('/ok');
+      assert.ok(capturedLogs.some((log) => log.includes('200') && log.includes('Wah bhai')));
+    });
+
+    it('should log 201 responses', async () => {
+      await makeRequest('/created');
+      assert.ok(capturedLogs.some((log) => log.includes('201') && log.includes('naya resource')));
+    });
+
+    it('should log 404 responses', async () => {
+      await makeRequest('/notfound');
+      assert.ok(capturedLogs.some((log) => log.includes('404') && log.includes('mila hi nahi')));
+    });
+
+    it('should log 500 responses', async () => {
+      await makeRequest('/error');
+      assert.ok(capturedLogs.some((log) => log.includes('500') && log.includes('tabiyat kharab')));
+    });
+
+    it('should update statistics', async () => {
+      await makeRequest('/ok');
+      await makeRequest('/ok');
+      await makeRequest('/error');
+      const stats = statistics.getStats();
+      assert.strictEqual(stats.totalRequests, 3);
+      assert.strictEqual(stats.successfulResponses, 2);
+      assert.strictEqual(stats.serverErrors, 1);
+    });
+  });
+
+  describe('createLoggedServer', () => {
+    beforeEach(async () => {
+      server = createLoggedServer((req, res) => {
+        if (req.url === '/native') {
+          res.writeHead(200);
+          res.end('Native works!');
+        } else {
+          res.writeHead(404);
+          res.end('Not found');
+        }
+      }, { color: false, funny: false, timestamp: false });
+
+      await new Promise((resolve) => {
+        server.listen(0, () => {
+          port = server.address().port;
+          resolve();
+        });
+      });
+    });
+
+    it('should create a working HTTP server with logging', async () => {
+      const res = await makeRequest('/native');
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(res.body, 'Native works!');
+      assert.ok(capturedLogs.some((log) => log.includes('200')));
+    });
+
+    it('should log 404 for unknown routes', async () => {
+      await makeRequest('/unknown');
+      assert.ok(capturedLogs.some((log) => log.includes('404')));
+    });
+  });
+});

@@ -1,0 +1,41 @@
+{
+  "name": "log-bhai",
+  "version": "1.0.0",
+  "description": "A lightweight, funny, developer-friendly HTTP request logger with desi personality 🥳",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:watch": "node --watch --test test/*.test.js",
+    "example:express": "node examples/express-server.js",
+    "example:native": "node examples/native-server.js"
+  },
+  "keywords": [
+    "logger",
+    "http",
+    "middleware",
+    "express",
+    "request-logger",
+    "funny"
+  ],
+  "author": "Shanmuka <shanmuka17@example.com>",
+  "license": "MIT",
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shanmuka17/log-bhai.git"
+  },
+  "bugs": {
+    "url": "https://github.com/shanmuka17/log-bhai/issues"
+  },
+  "homepage": "https://github.com/shanmuka17/log-bhai#readme",
+  "devDependencies": {
+    "express": "^5.3.0"
+  }
+}
