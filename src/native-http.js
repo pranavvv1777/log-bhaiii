@@ -4,21 +4,49 @@
  */
 
 const { buildLogLine, safeLog } = require('./logger');
-const { statistics } = require('./statistics');
+const { StatisticsTracker } = require('./statistics');
 const { normalizeOptions } = require('./middleware');
+const { normalizeUrlForLogging, DEFAULT_SENSITIVE_PARAMS } = require('./utils');
 
 /**
  * Wrap a native Node.js request handler with log-bhai logging
  * @param {Function} handler - Original request handler (req, res)
  * @param {Object} options - log-bhai options
- * @returns {Function} Wrapped handler
+ * @returns {Object} { wrappedHandler, statistics, stopSummaryTimer }
  */
 function wrapHandler(handler, options = {}) {
   const opts = normalizeOptions(options);
 
-  return function loggedHandler(req, res) {
+  // Create a new statistics tracker instance for this handler
+  const statistics = new StatisticsTracker();
+
+  // Summary interval timer (if enabled)
+  let summaryTimer = null;
+
+  function startSummaryTimer() {
+    if (opts.summaryInterval > 0) {
+      summaryTimer = setInterval(() => {
+        if (statistics.getStats().totalRequests > 0) {
+          safeLog(opts.logger, statistics.getSummary({ funny: true, colorize: opts.color }));
+        }
+      }, opts.summaryInterval);
+      summaryTimer.unref();
+    }
+  }
+
+  function stopSummaryTimer() {
+    if (summaryTimer) {
+      clearInterval(summaryTimer);
+      summaryTimer = null;
+    }
+  }
+
+  startSummaryTimer();
+
+  const loggedHandler = function loggedHandler(req, res) {
     const startTime = process.hrtime.bigint();
     let logged = false;
+    let responseFinished = false;
 
     const logRequest = (statusCode) => {
       if (logged) return;
@@ -27,9 +55,15 @@ function wrapHandler(handler, options = {}) {
       const endTime = process.hrtime.bigint();
       const responseTimeMs = Number(endTime - startTime) / 1_000_000;
 
+      const rawUrl = req.url;
+      const url = normalizeUrlForLogging(rawUrl, {
+        redactParams: opts.redactParams,
+        sensitiveParams: opts.sensitiveParams,
+      });
+
       const logLine = buildLogLine({
         method: req.method,
-        url: req.url,
+        url,
         statusCode,
         responseTimeMs: Math.round(responseTimeMs),
         options: opts,
@@ -39,43 +73,61 @@ function wrapHandler(handler, options = {}) {
       statistics.record(statusCode, Math.round(responseTimeMs), opts.slowThreshold);
     };
 
-    // Track finish
-    res.on('finish', () => {
+    const onFinish = () => {
+      responseFinished = true;
       logRequest(res.statusCode);
-    });
+      cleanup();
+    };
 
-    // Track premature close
-    res.on('close', () => {
-      if (!res.writableEnded) {
+    const onClose = () => {
+      if (!responseFinished && !res.writableEnded) {
         logRequest(499);
       }
-    });
+      cleanup();
+    };
 
-    // Call original handler
+    function cleanup() {
+      res.removeListener('finish', onFinish);
+      res.removeListener('close', onClose);
+    }
+
+    res.once('finish', onFinish);
+    res.once('close', onClose);
+
     try {
       handler(req, res);
     } catch (err) {
-      // If handler throws synchronously, log as 500
       if (!logged) {
         logRequest(500);
       }
-      // Re-throw to let Node.js handle it
       throw err;
     }
   };
+
+  // Attach statistics and cleanup
+  loggedHandler.statistics = statistics;
+  loggedHandler.stopSummaryTimer = stopSummaryTimer;
+
+  return loggedHandler;
 }
 
 /**
  * Create a logged HTTP server
  * @param {Function} handler - Request handler
  * @param {Object} options - log-bhai options
- * @returns {http.Server}
+ * @returns {Object} { server, statistics, stopSummaryTimer }
  */
 function createLoggedServer(handler, options = {}) {
   // Lazy require to avoid hard dependency
   const http = require('http');
-  const wrappedHandler = wrapHandler(handler, options);
-  return http.createServer(wrappedHandler);
+  const wrapped = wrapHandler(handler, options);
+  const server = http.createServer(wrapped);
+
+  return {
+    server,
+    statistics: wrapped.statistics,
+    stopSummaryTimer: wrapped.stopSummaryTimer,
+  };
 }
 
 module.exports = {

@@ -62,14 +62,15 @@ function colorize(text, colorCode, enabled = true) {
 
 /**
  * Format timestamp
- * @param {boolean} enabled
+ * @param {boolean} colorEnabled - Whether to apply ANSI colors
+ * @param {boolean} timestampEnabled - Whether to include timestamp (separate from color)
  * @returns {string}
  */
-function formatTimestamp(enabled = true) {
-  if (!enabled) return '';
+function formatTimestamp(colorEnabled = true, timestampEnabled = true) {
+  if (!timestampEnabled) return '';
   const now = new Date();
   const iso = now.toISOString();
-  return colorize(`[${iso}]`, COLORS.timestamp, enabled);
+  return colorize(`[${iso}]`, COLORS.timestamp, colorEnabled);
 }
 
 module.exports = {

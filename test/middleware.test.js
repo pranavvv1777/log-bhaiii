@@ -3,12 +3,12 @@
  * Run with: npm test
  */
 
-const { describe, it, beforeEach, afterEach } = require('node:test');
+const { describe, it, beforeEach, afterEach, after } = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
 const express = require('express');
 const { createMiddleware } = require('../src/middleware');
-const { statistics } = require('../src/statistics');
+const { StatisticsTracker } = require('../src/statistics');
 
 describe('log-bhai Middleware', () => {
   let server;
@@ -53,7 +53,6 @@ describe('log-bhai Middleware', () => {
 
   beforeEach(() => {
     capturedLogs = [];
-    statistics.reset();
     originalLog = console.log;
     console.log = (msg) => capturedLogs.push(msg);
   });
@@ -63,6 +62,13 @@ describe('log-bhai Middleware', () => {
     if (server) {
       server.close();
       server = null;
+    }
+  });
+
+  // Ensure all servers are closed after all tests
+  after(() => {
+    if (server) {
+      server.close();
     }
   });
 
@@ -124,6 +130,24 @@ describe('log-bhai Middleware', () => {
       const log = capturedLogs.find((l) => l.includes('200'));
       assert.ok(!log.includes('Wah bhai'));
     });
+
+    it('should show timestamp when enabled', async () => {
+      const app = createTestApp({ timestamp: true, color: false });
+      app.get('/ts', (req, res) => res.send('ok'));
+      await startServer(app);
+      await makeRequest('/ts');
+      const log = capturedLogs.find((l) => l.includes('200'));
+      assert.ok(log.match(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/));
+    });
+
+    it('should not show timestamp when disabled', async () => {
+      const app = createTestApp({ timestamp: false, color: false });
+      app.get('/nots', (req, res) => res.send('ok'));
+      await startServer(app);
+      await makeRequest('/nots');
+      const log = capturedLogs.find((l) => l.includes('200'));
+      assert.ok(!log.match(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/));
+    });
   });
 
   describe('Custom Logger', () => {
@@ -135,6 +159,7 @@ describe('log-bhai Middleware', () => {
       await makeRequest('/custom');
       assert.strictEqual(customLogs.length, 1);
       assert.ok(customLogs[0].includes('200'));
+      // Console.log should not have been called
       assert.strictEqual(capturedLogs.length, 0);
     });
   });
@@ -162,9 +187,114 @@ describe('log-bhai Middleware', () => {
     });
   });
 
-  describe('Statistics Tracking', () => {
+  describe('Sensitive Parameter Redaction', () => {
     beforeEach(async () => {
-      const app = createTestApp();
+      const app = createTestApp({ redactParams: true, color: false, funny: false, timestamp: false });
+      app.get('/login', (req, res) => res.send('ok'));
+      app.get('/api', (req, res) => res.send('ok'));
+      await startServer(app);
+    });
+
+    it('should redact password from query string', async () => {
+      await makeRequest('/login?password=secret123&user=john');
+      const log = capturedLogs.find((l) => l.includes('200'));
+      // URL is logged in encoded form: %5B = [, %5D = ]
+      assert.ok(log.includes('%5BREDACTED%5D') || log.includes('[REDACTED]'));
+      assert.ok(!log.includes('secret123'));
+    });
+
+    it('should redact token from query string', async () => {
+      await makeRequest('/api?token=abc123&other=value');
+      const log = capturedLogs.find((l) => l.includes('200'));
+      assert.ok(log.includes('%5BREDACTED%5D') || log.includes('[REDACTED]'));
+      assert.ok(!log.includes('abc123'));
+    });
+
+    it('should redact multiple sensitive params', async () => {
+      await makeRequest('/login?password=pass&token=tok&api_key=key');
+      const log = capturedLogs.find((l) => l.includes('200'));
+      // Count [REDACTED] occurrences (encoded or not)
+      const redactedCount = (log.match(/%5BREDACTED%5D|\[REDACTED\]/g) || []).length;
+      assert.strictEqual(redactedCount, 3);
+    });
+
+    it('should not redact when disabled', async () => {
+      const app = createTestApp({ redactParams: false, color: false, funny: false, timestamp: false });
+      app.get('/login', (req, res) => res.send('ok'));
+      await startServer(app);
+      await makeRequest('/login?password=secret123');
+      const log = capturedLogs.find((l) => l.includes('200'));
+      assert.ok(log.includes('secret123'));
+      assert.ok(!log.includes('[REDACTED]') && !log.includes('%5BREDACTED%5D'));
+    });
+
+    it('should allow custom sensitive params', async () => {
+      const app = createTestApp({
+        redactParams: true,
+        sensitiveParams: ['mysecret'],
+        color: false, funny: false, timestamp: false
+      });
+      app.get('/test', (req, res) => res.send('ok'));
+      await startServer(app);
+      await makeRequest('/test?mysecret=hidden&password=visible');
+      const log = capturedLogs.find((l) => l.includes('200'));
+      assert.ok(log.includes('%5BREDACTED%5D') || log.includes('[REDACTED]'));
+      assert.ok(log.includes('visible')); // password not in custom list
+    });
+  });
+
+  describe('Per-Instance Statistics', () => {
+    it('should have separate statistics per middleware instance', async () => {
+      const mw1 = createMiddleware({ color: false, funny: false, timestamp: false });
+      const mw2 = createMiddleware({ color: false, funny: false, timestamp: false });
+
+      const app1 = express();
+      const app2 = express();
+      app1.use(mw1);
+      app2.use(mw2);
+      app1.get('/a', (req, res) => res.send('a'));
+      app2.get('/b', (req, res) => res.send('b'));
+
+      await startServer(app1);
+      await makeRequest('/a');
+      const stats1 = mw1.statistics.getStats();
+      server.close();
+
+      await startServer(app2);
+      await makeRequest('/b');
+      const stats2 = mw2.statistics.getStats();
+
+      // Each middleware should have its own stats
+      assert.strictEqual(stats1.totalRequests, 1);
+      assert.strictEqual(stats2.totalRequests, 1);
+    });
+  });
+
+  describe('showSummary and summaryInterval', () => {
+    it('should not print summary by default', async () => {
+      const app = createTestApp({ showSummary: false, summaryInterval: 0 });
+      app.get('/test', (req, res) => res.send('ok'));
+      await startServer(app);
+      await makeRequest('/test');
+      // No summary should be printed (only the single log line)
+      assert.strictEqual(capturedLogs.length, 1);
+    });
+
+    it('should support summaryInterval option (basic)', () => {
+      const mw = createMiddleware({ summaryInterval: 50, color: false, funny: false, timestamp: false });
+      assert.ok(mw.stopSummaryTimer);
+      assert.strictEqual(typeof mw.stopSummaryTimer, 'function');
+      mw.stopSummaryTimer();
+    });
+  });
+
+  describe('Statistics Tracking', () => {
+    let app, mw;
+
+    beforeEach(async () => {
+      mw = createMiddleware({ color: false, funny: false, timestamp: false });
+      app = express();
+      app.use(mw);
       app.get('/ok', (req, res) => res.send('ok'));
       app.get('/err', (req, res) => res.status(500).send('err'));
       await startServer(app);
@@ -175,7 +305,7 @@ describe('log-bhai Middleware', () => {
       await makeRequest('/ok');
       await makeRequest('/err');
 
-      const stats = statistics.getStats();
+      const stats = mw.statistics.getStats();
       assert.strictEqual(stats.totalRequests, 3);
       assert.strictEqual(stats.successfulResponses, 2);
       assert.strictEqual(stats.serverErrors, 1);
@@ -184,9 +314,46 @@ describe('log-bhai Middleware', () => {
 
     it('should provide formatted summary', async () => {
       await makeRequest('/ok');
-      const summary = statistics.getSummary({ funny: false });
+      const summary = mw.statistics.getSummary({ funny: false });
       assert.ok(summary.includes('LOG-BHAI REQUEST SUMMARY'));
       assert.ok(summary.includes('Total Requests: 1'));
+    });
+  });
+
+  describe('Response Interruption', () => {
+    it('should handle client abort during slow response', async () => {
+      const mw = createMiddleware({ color: false, funny: false, timestamp: false });
+      const app = express();
+      app.use(mw);
+      app.get('/slow', (req, res) => {
+        setTimeout(() => res.send('slow'), 500);
+      });
+      await startServer(app);
+
+      const req = http.request({ hostname: 'localhost', port, path: '/slow' }, () => {});
+      req.on('error', () => {}); // Ignore ECONNRESET
+      req.end();
+      // Abort after a short delay
+      setTimeout(() => req.destroy(), 10);
+
+      await new Promise((r) => setTimeout(r, 100));
+
+      const log = capturedLogs.find((l) => l.includes('499'));
+      assert.ok(log, 'Should log 499 for aborted request');
+    });
+  });
+
+  describe('No Duplicate Logging', () => {
+    beforeEach(async () => {
+      const app = createTestApp();
+      app.get('/dup', (req, res) => res.send('ok'));
+      await startServer(app);
+    });
+
+    it('should log exactly once per request', async () => {
+      await makeRequest('/dup');
+      const logsForRequest = capturedLogs.filter((l) => l.includes('/dup'));
+      assert.strictEqual(logsForRequest.length, 1);
     });
   });
 });

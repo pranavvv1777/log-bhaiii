@@ -1,6 +1,6 @@
 /**
  * In-memory request statistics tracker
- * Singleton pattern - maintains stats across the application lifecycle
+ * Can be used as singleton or instantiated per middleware instance
  */
 
 class StatisticsTracker {
@@ -107,7 +107,7 @@ class StatisticsTracker {
   }
 }
 
-// Export singleton instance
+// Export class and a default singleton for backward compatibility
 const statistics = new StatisticsTracker();
 
 module.exports = {

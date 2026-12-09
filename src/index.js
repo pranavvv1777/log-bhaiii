@@ -16,7 +16,7 @@
  * // Native HTTP
  * const { createLoggedServer } = require('log-bhai');
  *
- * const server = createLoggedServer((req, res) => {
+ * const { server, statistics } = createLoggedServer((req, res) => {
  *   res.writeHead(200);
  *   res.end('Hello Bhai!');
  * });
@@ -25,8 +25,10 @@
 
 const { createMiddleware } = require('./middleware');
 const { wrapHandler, createLoggedServer } = require('./native-http');
-const { statistics } = require('./statistics');
+const { StatisticsTracker, statistics } = require('./statistics');
 const { getFunnyMessage } = require('./messages');
+const { DEFAULT_SENSITIVE_PARAMS, redactSensitiveParams } = require('./utils');
+const { formatHealthCheckResults } = require('./health-checks');
 
 /**
  * Main export - Express/Connect middleware factory
@@ -40,8 +42,12 @@ function logBhai(options) {
 // Attach additional utilities
 logBhai.wrapHandler = wrapHandler;
 logBhai.createLoggedServer = createLoggedServer;
-logBhai.statistics = statistics;
+logBhai.statistics = statistics; // Default singleton for backward compatibility
+logBhai.StatisticsTracker = StatisticsTracker; // Class for per-instance stats
 logBhai.getFunnyMessage = getFunnyMessage;
+logBhai.DEFAULT_SENSITIVE_PARAMS = DEFAULT_SENSITIVE_PARAMS;
+logBhai.redactSensitiveParams = redactSensitiveParams;
+logBhai.formatHealthCheckResults = formatHealthCheckResults;
 
 // Expose version
 logBhai.version = require('../package.json').version;

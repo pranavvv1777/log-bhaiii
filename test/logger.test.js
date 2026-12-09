@@ -61,6 +61,23 @@ describe('Logger Module', () => {
         assert.ok(line.includes(method));
       });
     });
+
+    it('should show timestamp when timestamp enabled and color disabled', () => {
+      const line = buildLogLine({ ...baseParams, options: { ...baseParams.options, timestamp: true, color: false } });
+      assert.ok(line.match(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/));
+    });
+
+    it('should not show timestamp when timestamp disabled but color enabled', () => {
+      const line = buildLogLine({ ...baseParams, options: { ...baseParams.options, timestamp: false, color: true } });
+      assert.ok(!line.match(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/));
+    });
+
+    it('should not colorize timestamp when color disabled but timestamp enabled', () => {
+      const line = buildLogLine({ ...baseParams, options: { ...baseParams.options, timestamp: true, color: false } });
+      // Should have timestamp but no ANSI codes
+      assert.ok(line.match(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/));
+      assert.ok(!line.includes('\x1b['));
+    });
   });
 
   describe('safeLog', () => {

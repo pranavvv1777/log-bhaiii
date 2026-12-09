@@ -32,9 +32,9 @@ function buildLogLine({ method, url, statusCode, responseTimeMs, options }) {
 
   const parts = [];
 
-  // Timestamp
+  // Timestamp - use useTimestamp for visibility, useColor for coloring
   if (useTimestamp) {
-    parts.push(formatTimestamp(useColor));
+    parts.push(formatTimestamp(useColor, useTimestamp));
   }
 
   // Method (colored)

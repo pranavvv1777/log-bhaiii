@@ -2,11 +2,11 @@
  * Tests for native HTTP integration
  */
 
-const { describe, it, beforeEach, afterEach } = require('node:test');
+const { describe, it, beforeEach, afterEach, after } = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
 const { wrapHandler, createLoggedServer } = require('../src/native-http');
-const { statistics } = require('../src/statistics');
+const { StatisticsTracker } = require('../src/statistics');
 
 describe('Native HTTP Integration', () => {
   let server;
@@ -16,7 +16,6 @@ describe('Native HTTP Integration', () => {
 
   beforeEach(() => {
     capturedLogs = [];
-    statistics.reset();
     originalLog = console.log;
     console.log = (msg) => capturedLogs.push(msg);
   });
@@ -26,6 +25,12 @@ describe('Native HTTP Integration', () => {
     if (server) {
       server.close();
       server = null;
+    }
+  });
+
+  after(() => {
+    if (server) {
+      server.close();
     }
   });
 
@@ -49,6 +54,8 @@ describe('Native HTTP Integration', () => {
   }
 
   describe('wrapHandler', () => {
+    let wrappedHandler;
+
     beforeEach(async () => {
       const handler = wrapHandler((req, res) => {
         if (req.url === '/ok') {
@@ -69,6 +76,7 @@ describe('Native HTTP Integration', () => {
         }
       }, { color: false, funny: true, timestamp: false });
 
+      wrappedHandler = handler;
       server = http.createServer(handler);
       await new Promise((resolve) => {
         server.listen(0, () => {
@@ -76,6 +84,12 @@ describe('Native HTTP Integration', () => {
           resolve();
         });
       });
+    });
+
+    afterEach(() => {
+      if (wrappedHandler && wrappedHandler.stopSummaryTimer) {
+        wrappedHandler.stopSummaryTimer();
+      }
     });
 
     it('should log 200 responses', async () => {
@@ -98,20 +112,47 @@ describe('Native HTTP Integration', () => {
       assert.ok(capturedLogs.some((log) => log.includes('500') && log.includes('tabiyat kharab')));
     });
 
-    it('should update statistics', async () => {
+    it('should update per-handler statistics', async () => {
       await makeRequest('/ok');
       await makeRequest('/ok');
       await makeRequest('/error');
-      const stats = statistics.getStats();
+      const stats = wrappedHandler.statistics.getStats();
       assert.strictEqual(stats.totalRequests, 3);
       assert.strictEqual(stats.successfulResponses, 2);
       assert.strictEqual(stats.serverErrors, 1);
     });
+
+    it('should redact sensitive params by default', async () => {
+      const customLogs = [];
+      const handler = wrapHandler((req, res) => {
+        res.writeHead(200);
+        res.end('ok');
+      }, { color: false, funny: false, timestamp: false, redactParams: true, logger: (msg) => customLogs.push(msg) });
+
+      server.close();
+      server = http.createServer(handler);
+      await new Promise((resolve) => {
+        server.listen(0, () => {
+          port = server.address().port;
+          resolve();
+        });
+      });
+
+      await makeRequest('/test?password=secret123');
+      const log = customLogs.find((l) => l.includes('200'));
+      // URL is logged in encoded form: %5B = [, %5D = ]
+      assert.ok(log.includes('%5BREDACTED%5D') || log.includes('[REDACTED]'));
+      assert.ok(!log.includes('secret123'));
+
+      handler.stopSummaryTimer();
+    });
   });
 
   describe('createLoggedServer', () => {
+    let serverObj;
+
     beforeEach(async () => {
-      server = createLoggedServer((req, res) => {
+      serverObj = createLoggedServer((req, res) => {
         if (req.url === '/native') {
           res.writeHead(200);
           res.end('Native works!');
@@ -121,12 +162,19 @@ describe('Native HTTP Integration', () => {
         }
       }, { color: false, funny: false, timestamp: false });
 
+      server = serverObj.server;
       await new Promise((resolve) => {
         server.listen(0, () => {
           port = server.address().port;
           resolve();
         });
       });
+    });
+
+    afterEach(() => {
+      if (serverObj && serverObj.stopSummaryTimer) {
+        serverObj.stopSummaryTimer();
+      }
     });
 
     it('should create a working HTTP server with logging', async () => {
@@ -139,6 +187,44 @@ describe('Native HTTP Integration', () => {
     it('should log 404 for unknown routes', async () => {
       await makeRequest('/unknown');
       assert.ok(capturedLogs.some((log) => log.includes('404')));
+    });
+
+    it('should have per-server statistics', async () => {
+      await makeRequest('/native');
+      await makeRequest('/native');
+      const stats = serverObj.statistics.getStats();
+      assert.strictEqual(stats.totalRequests, 2);
+      assert.strictEqual(stats.successfulResponses, 2);
+    });
+  });
+
+  describe('Per-Instance Statistics Isolation', () => {
+    it('should have separate statistics for different handlers', async () => {
+      const handler1 = wrapHandler((req, res) => {
+        res.writeHead(200).end('a');
+      }, { color: false, funny: false, timestamp: false });
+
+      const handler2 = wrapHandler((req, res) => {
+        res.writeHead(200).end('b');
+      }, { color: false, funny: false, timestamp: false });
+
+      const s1 = http.createServer(handler1);
+      const s2 = http.createServer(handler2);
+
+      await new Promise((resolve) => s1.listen(0, () => { port = s1.address().port; resolve(); }));
+      await makeRequest('/test');
+      s1.close();
+
+      await new Promise((resolve) => s2.listen(0, () => { port = s2.address().port; resolve(); }));
+      await makeRequest('/test');
+      s2.close();
+
+      // Each handler should have its own stats
+      assert.strictEqual(handler1.statistics.getStats().totalRequests, 1);
+      assert.strictEqual(handler2.statistics.getStats().totalRequests, 1);
+
+      handler1.stopSummaryTimer();
+      handler2.stopSummaryTimer();
     });
   });
 });

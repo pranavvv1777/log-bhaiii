@@ -4,7 +4,6 @@
  */
 
 const { createLoggedServer } = require('../src/index');
-const { statistics } = require('../src/index');
 
 // Request handler - pure Node.js style
 function requestHandler(req, res) {
@@ -66,14 +65,21 @@ function requestHandler(req, res) {
     return res.end(JSON.stringify({ error: 'Server crashed! 💀' }));
   }
 
-  if (req.url === '/stats' && req.method === 'GET') {
+  // Test sensitive param redaction
+  if (req.url.startsWith('/login') && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify(statistics.getStats()));
+    return res.end(JSON.stringify({ message: 'Login page - check logs for redacted params!' }));
+  }
+
+  if (req.url === '/stats' && req.method === 'GET') {
+    // Use the statistics from the returned object
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify(requestHandler.statistics.getStats()));
   }
 
   if (req.url === '/summary' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
-    return res.end(statistics.getSummary({ funny: true, colorize: false }));
+    return res.end(requestHandler.statistics.getSummary({ funny: true, colorize: false }));
   }
 
   // 404 for everything else
@@ -81,14 +87,18 @@ function requestHandler(req, res) {
   res.end(JSON.stringify({ error: 'Bhai, ye endpoint toh mila hi nahi! 💀' }));
 }
 
-// Create logged server
-const server = createLoggedServer(requestHandler, {
+// Create logged server with options
+const { server, statistics } = createLoggedServer(requestHandler, {
   color: true,
   funny: true,
   timestamp: true,
   slowThreshold: 200,
+  redactParams: true,
   logger: console.log,
 });
+
+// Attach statistics to handler for access in routes
+requestHandler.statistics = statistics;
 
 const PORT = process.env.PORT || 4000;
 
@@ -107,6 +117,7 @@ server.listen(PORT, () => {
 ║  • POST /users (with JSON body)              ║
 ║  • GET  /slow (triggers warning)             ║
 ║  • GET  /error (500)                         ║
+║  • GET  /login?password=secret&token=abc (redaction demo)
 ║  • GET  /stats (JSON stats)                  ║
 ║  • GET  /summary (formatted summary)         ║
 ║                                              ║
