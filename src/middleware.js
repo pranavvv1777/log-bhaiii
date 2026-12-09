@@ -26,6 +26,7 @@ const DEFAULT_OPTIONS = {
   // Startup scan options
   startupScan: false,
   healthChecks: [],
+  skipLogging: false, // If true, health check requests won't be logged
   // Use a function that dynamically calls console.log to support test mocking
   logger: (msg) => console.log(msg),
 };
@@ -54,7 +55,7 @@ function normalizeOptions(userOptions = {}) {
   }
 
   // Validate boolean options
-  ['color', 'funny', 'timestamp', 'showSummary', 'redactParams', 'startupScan'].forEach((key) => {
+  ['color', 'funny', 'timestamp', 'showSummary', 'redactParams', 'startupScan', 'skipLogging'].forEach((key) => {
     if (typeof options[key] !== 'boolean') {
       options[key] = DEFAULT_OPTIONS[key];
     }
@@ -178,6 +179,11 @@ function createMiddleware(options = {}) {
   }
 
   const middleware = function logBhaiMiddleware(req, res, next) {
+    // Check if this is an internal health check request that should be skipped
+    if (opts.skipLogging && req.headers['x-log-bhai-internal'] === 'health-check') {
+      return next();
+    }
+
     // Start high-resolution timer
     const startTime = process.hrtime.bigint();
 

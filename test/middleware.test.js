@@ -51,25 +51,27 @@ describe('log-bhai Middleware', () => {
     });
   }
 
+  async function stopServer() {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+      server = null;
+    }
+  }
+
   beforeEach(() => {
     capturedLogs = [];
     originalLog = console.log;
     console.log = (msg) => capturedLogs.push(msg);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     console.log = originalLog;
-    if (server) {
-      server.close();
-      server = null;
-    }
+    await stopServer();
   });
 
   // Ensure all servers are closed after all tests
-  after(() => {
-    if (server) {
-      server.close();
-    }
+  after(async () => {
+    await stopServer();
   });
 
   describe('Basic Logging', () => {

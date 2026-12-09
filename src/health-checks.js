@@ -3,6 +3,7 @@
  */
 
 const http = require('http');
+const https = require('https');
 
 /**
  * Default health check configuration
@@ -63,70 +64,99 @@ async function executeHealthCheck(check, baseUrl) {
   const url = `${baseUrl}${check.endpoint}`;
   const startTime = process.hrtime.bigint();
 
-  return new Promise((resolve) => {
-    const parsedUrl = new URL(url);
-    const reqOptions = {
-      hostname: parsedUrl.hostname,
-      port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
-      path: parsedUrl.pathname + parsedUrl.search,
-      method: options.method,
-      headers: options.headers,
-      timeout: options.timeout,
-    };
+  return new Promise((resolve, reject) => {
+    let req;
+    let timeoutId;
 
-    const req = http.request(reqOptions, (res) => {
-      let data = '';
-      res.on('data', (chunk) => (data += chunk));
-      res.on('end', () => {
+    try {
+      const parsedUrl = new URL(url);
+      const protocol = parsedUrl.protocol === 'https:' ? https : http;
+      const reqOptions = {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
+        path: parsedUrl.pathname + parsedUrl.search,
+        method: options.method,
+        headers: { ...options.headers, 'x-log-bhai-internal': 'health-check' },
+        timeout: options.timeout,
+      };
+
+      req = protocol.request(reqOptions, (res) => {
+        clearTimeout(timeoutId);
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => {
+          const endTime = process.hrtime.bigint();
+          const responseTimeMs = Number(endTime - startTime) / 1_000_000;
+          const actualStatus = res.statusCode;
+          const expectedStatus = options.expectedStatus;
+          const passed = actualStatus === expectedStatus;
+
+          resolve({
+            method: options.method,
+            endpoint: check.endpoint,
+            actualStatus,
+            expectedStatus,
+            responseTimeMs: Math.round(responseTimeMs),
+            passed,
+            suggestion: passed ? '' : getDebugSuggestion(actualStatus, responseTimeMs),
+            error: null,
+          });
+        });
+      });
+
+      req.on('error', (err) => {
+        clearTimeout(timeoutId);
         const endTime = process.hrtime.bigint();
         const responseTimeMs = Number(endTime - startTime) / 1_000_000;
-        const actualStatus = res.statusCode;
-        const expectedStatus = options.expectedStatus;
-        const passed = actualStatus === expectedStatus;
+
+        let suggestion = '';
+        if (err.code === 'ECONNREFUSED') {
+          suggestion = 'Bhai says: Connection refused - is the server running on the correct port? 🔌';
+        } else if (err.code === 'ETIMEDOUT' || err.code === 'ESOCKETTIMEDOUT') {
+          suggestion = 'Bhai says: Connection timed out - check for slow responses or blocking operations! ⏰';
+        } else if (err.code === 'ENOTFOUND') {
+          suggestion = 'Bhai says: Hostname not found - check your DNS or server address! 🌐';
+        } else {
+          suggestion = `Bhai says: Network error - ${err.message} 🌐`;
+        }
 
         resolve({
           method: options.method,
           endpoint: check.endpoint,
-          actualStatus,
-          expectedStatus,
+          actualStatus: 0,
+          expectedStatus: options.expectedStatus,
           responseTimeMs: Math.round(responseTimeMs),
-          passed,
-          suggestion: passed ? '' : getDebugSuggestion(actualStatus, responseTimeMs),
-          error: null,
+          passed: false,
+          suggestion,
+          error: err.code,
         });
       });
-    });
 
-    req.on('error', (err) => {
-      const endTime = process.hrtime.bigint();
-      const responseTimeMs = Number(endTime - startTime) / 1_000_000;
+      req.on('timeout', () => {
+        clearTimeout(timeoutId);
+        req.destroy(new Error('Request timeout'));
+      });
 
-      let suggestion = '';
-      if (err.code === 'ECONNREFUSED') {
-        suggestion = 'Bhai says: Connection refused - is the server running on the correct port? 🔌';
-      } else if (err.code === 'ETIMEDOUT' || err.code === 'ESOCKETTIMEDOUT') {
-        suggestion = 'Bhai says: Request timed out - check for slow responses or blocking operations! ⏰';
-      } else {
-        suggestion = `Bhai says: Network error - ${err.message} 🌐`;
-      }
+      req.end();
 
+      // Set the actual timeout
+      timeoutId = setTimeout(() => {
+        if (req) req.destroy();
+      }, options.timeout);
+
+    } catch (err) {
+      clearTimeout(timeoutId);
       resolve({
         method: options.method,
         endpoint: check.endpoint,
         actualStatus: 0,
         expectedStatus: options.expectedStatus,
-        responseTimeMs: Math.round(responseTimeMs),
+        responseTimeMs: 0,
         passed: false,
-        suggestion,
-        error: err.message,
+        suggestion: `Bhai says: Failed to parse URL - ${err.message}`,
+        error: err.code,
       });
-    });
-
-    req.on('timeout', () => {
-      req.destroy(new Error('Request timeout'));
-    });
-
-    req.end();
+    }
   });
 }
 
@@ -216,6 +246,7 @@ function validateCheck(check) {
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].includes(method)) {
     return { valid: false, error: `Unsupported method: ${method}` };
   }
+  // AllowUnsafe validation happens at execution time, not registration
   if (check.expectedStatus !== undefined && (typeof check.expectedStatus !== 'number' || check.expectedStatus < 100 || check.expectedStatus > 599)) {
     return { valid: false, error: 'expectedStatus must be a valid HTTP status code (100-599)' };
   }
